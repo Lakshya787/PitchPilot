@@ -1,4 +1,5 @@
 import { BackendStatus } from "@/components/backend-status";
+import { DeckUpload } from "@/components/deck-upload";
 
 export default function Home() {
   return (
@@ -7,9 +8,7 @@ export default function Home() {
       <p className="text-lg text-zinc-600 dark:text-zinc-400">
         Upload your deck. Defend it against an AI audience.
       </p>
-      <p className="text-zinc-600 dark:text-zinc-400">
-        Deck upload is not built yet.
-      </p>
+      <DeckUpload />
       <BackendStatus />
     </main>
   );

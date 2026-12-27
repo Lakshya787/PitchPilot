@@ -14,6 +14,8 @@ class Settings(BaseSettings):
 
     gemini_api_key: SecretStr | None = None
     groq_api_key: SecretStr | None = None
+    # Uploaded decks: page images and text
+    data_dir: Path = BACKEND_DIR / "data"
     # JSON list when set through the environment, e.g. ["https://example.com"]
     cors_origins: list[str] = ["http://localhost:3000"]
 

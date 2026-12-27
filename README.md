@@ -27,10 +27,9 @@ PitchPilot is a multimodal AI presentation coach. It reads your slides (text, ch
 
 | Area | Feature | State |
 | --- | --- | --- |
-| Slides | PDF upload, page rendering with PyMuPDF | ⬜ Planned |
+| Slides | PDF upload, page rendering with PyMuPDF | ✅ Done |
 | Slides | Per-slide vision analysis into Pydantic schemas | ⬜ Planned |
 | Slides | Parallel analysis with rate limiting, cache by file hash | ⬜ Planned |
-| Consistency | Claim extraction and cross-slide comparison | ⬜ Planned |
 | Slides | Token budget per slide and per deck, counted before each call | ⬜ Planned |
 | Consistency | Claim extraction and cross-slide comparison | ⬜ Planned |
 | Consistency | Math checks (growth %, TAM → SAM → SOM, timelines) | ⬜ Planned |
@@ -190,6 +189,13 @@ uvicorn app.main:app --reload
 ```
 
 The API runs at `http://localhost:8000`, with interactive docs at `http://localhost:8000/docs`.
+
+Run the tests:
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
 
 ### Frontend
 
