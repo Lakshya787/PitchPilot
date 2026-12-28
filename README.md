@@ -32,7 +32,7 @@ PitchPilot is a multimodal AI presentation coach. It reads your slides (text, ch
 | Slides | Parallel analysis with rate limiting, saved per slide, with retry of failed slides | ✅ Done |
 | Slides | Analysis progress and results on the presentation page | ✅ Done |
 | Slides | Token budget per slide and per deck, counted before each call | 🟡 In progress |
-| Consistency | Claim extraction and cross-slide comparison | ⬜ Planned |
+| Consistency | Claim extraction and cross-slide comparison | ✅ Done |
 | Consistency | Math checks (growth %, TAM → SAM → SOM, timelines) | ⬜ Planned |
 | Consistency | NER + regex cross-check that flags numbers the LLM missed | ⬜ Planned |
 | Agent | Hand-written tool-calling loop with step limit | ⬜ Planned |
@@ -65,7 +65,7 @@ flowchart LR
 ```
 
 1. **Slide understanding.** Each page becomes an image plus its text. A vision model returns a validated `SlideAnalysis`: title, key points, chart descriptions and a list of `Claim`s. Slides are analyzed in parallel, and each result is saved as it finishes, keyed by file hash, slide, model and prompt version. Planned: counting tokens first, to trim large slides and batch small ones.
-2. **Consistency checking.** Claims about the same metric are grouped and compared. Conflicting values, math that doesn't add up and contradicting dates become issues, each linked to its slides. A Hugging Face NER pipeline plus a regex finds every number, amount and date independently, and any the LLM missed are flagged.
+2. **Consistency checking.** Claims about the same metric are grouped and compared. Conflicting values and dates become issues, each linked to its slides. Rounding ("$1.2M" and "$1,234,567"), bounds ("over 10,000") and different periods don't count as conflicts. Planned: checking math that doesn't add up, and a Hugging Face NER pipeline plus a regex that finds every number, amount and date independently and flags any the LLM missed.
 3. **The interview.** The agent picks questions from weak spots in the deck and in your previous answers. Every question cites the slide it comes from. If you give a company URL, the agent can also compare the deck against your website.
 4. **The report.** Each answer is scored on clarity, evidence, consistency with the slides and composure. A zero-shot classifier labels answers as confident, hedging or evasive, and evasive answers get harder follow-ups. The report lists weak slides, rewrite suggestions and the questions you struggled with.
 5. **Voice (optional).** Spoken answers are transcribed with Whisper. Word timestamps give pace, pauses and filler words, and the session ends with "rehearsal minutes": a summary plus action items to fix before the real pitch.

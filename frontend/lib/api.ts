@@ -98,6 +98,15 @@ export type SlideStatus = {
   usage: TokenUsage;
 };
 
+/** Claims about the same metric that disagree across slides. */
+export type ConsistencyIssue = {
+  kind: "number" | "date";
+  metric: string;
+  slides: number[];
+  message: string;
+  claims: Claim[];
+};
+
 export type DeckAnalysis = {
   id: string;
   model: string;
@@ -108,6 +117,7 @@ export type DeckAnalysis = {
   failed: number;
   usage: TokenUsage;
   slides: SlideStatus[];
+  issues: ConsistencyIssue[];
 };
 
 export async function getAnalysis(

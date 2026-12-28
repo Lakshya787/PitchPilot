@@ -80,6 +80,17 @@ class SlideStatus(SlideRecord):
     state: Literal["pending", "analyzing", "done", "failed"]
 
 
+class ConsistencyIssue(BaseModel):
+    """Claims about the same metric that disagree across slides."""
+
+    kind: Literal["number", "date"]
+    metric: str
+    slides: list[int]
+    # Shown to the user
+    message: str
+    claims: list[Claim]
+
+
 class DeckAnalysis(BaseModel):
     """Progress and results so far."""
 
@@ -92,3 +103,5 @@ class DeckAnalysis(BaseModel):
     failed: int
     usage: TokenUsage
     slides: list[SlideStatus]
+    # Between the slides done so far
+    issues: list[ConsistencyIssue]

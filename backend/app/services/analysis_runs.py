@@ -25,6 +25,7 @@ from app.schemas.analysis import (
 from app.schemas.presentation import Presentation, PresentationPage
 from app.services import presentations
 from app.services.analysis import analyze_slide, prompt_version
+from app.services.consistency import find_issues
 from app.services.rate_limit import RateLimiter
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,9 @@ class AnalysisRunner:
             failed=sum(slide.state == "failed" for slide in slides),
             usage=sum((slide.usage for slide in slides), TokenUsage()),
             slides=slides,
+            issues=find_issues(
+                [slide.analysis for slide in slides if slide.analysis is not None]
+            ),
         )
 
     async def shutdown(self) -> None:
