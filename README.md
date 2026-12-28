@@ -28,9 +28,9 @@ PitchPilot is a multimodal AI presentation coach. It reads your slides (text, ch
 | Area | Feature | State |
 | --- | --- | --- |
 | Slides | PDF upload, page rendering with PyMuPDF | ✅ Done |
-| Slides | Per-slide vision analysis into Pydantic schemas | ⬜ Planned |
+| Slides | Per-slide vision analysis into Pydantic schemas | 🟡 In progress |
 | Slides | Parallel analysis with rate limiting, cache by file hash | ⬜ Planned |
-| Slides | Token budget per slide and per deck, counted before each call | ⬜ Planned |
+| Slides | Token budget per slide and per deck, counted before each call | 🟡 In progress |
 | Consistency | Claim extraction and cross-slide comparison | ⬜ Planned |
 | Consistency | Math checks (growth %, TAM → SAM → SOM, timelines) | ⬜ Planned |
 | Consistency | NER + regex cross-check that flags numbers the LLM missed | ⬜ Planned |

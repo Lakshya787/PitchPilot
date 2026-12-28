@@ -14,6 +14,10 @@ class Settings(BaseSettings):
 
     gemini_api_key: SecretStr | None = None
     groq_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-3.5-flash-lite"
+    # Input tokens. A slide image alone is roughly 1,500.
+    slide_token_budget: int = 4_000
+    deck_token_budget: int = 80_000
     # Uploaded decks: page images and text
     data_dir: Path = BACKEND_DIR / "data"
     # JSON list when set through the environment, e.g. ["https://example.com"]
