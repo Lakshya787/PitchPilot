@@ -6,8 +6,8 @@ import httpx2
 import pytest
 
 from app.models.gemini import GeminiProvider
-from app.models.provider import InvalidOutputError, Prompt, ProviderError
-from app.schemas.analysis import SlideAnalysis
+from app.models.provider import InvalidOutputError, Prompt, ProviderError, TransientError
+from app.schemas.analysis import SlideAnalysis, TokenUsage
 
 PROMPT = Prompt("instructions", "slide text", b"png")
 ANSWER = {
@@ -45,6 +45,8 @@ def completion(content: str | None, finish_reason: str = "stop") -> httpx2.Respo
     message = {"role": "assistant", "content": content}
     choice = {"index": 0, "finish_reason": finish_reason, "message": message}
     body = {"id": "1", "object": "chat.completion", "created": 0, "model": "m"}
+    # 5 thinking tokens, only in the total
+    body["usage"] = {"prompt_tokens": 30, "completion_tokens": 7, "total_tokens": 42}
     return httpx2.Response(200, json={**body, "choices": [choice]})
 
 
@@ -92,7 +94,9 @@ def test_generate_sends_image_and_schema() -> None:
             assert value["properties"]["kind"]["enum"] == [kind]
         return completion(json.dumps(ANSWER))
 
-    assert generate(handler) == SlideAnalysis.model_validate(ANSWER)
+    answer = generate(handler)
+    assert answer.value == SlideAnalysis.model_validate(ANSWER)
+    assert answer.usage == TokenUsage(input_tokens=30, output_tokens=12)
 
 
 @pytest.mark.parametrize(
@@ -105,14 +109,58 @@ def test_generate_sends_image_and_schema() -> None:
     ],
 )
 def test_invalid_output(response: httpx2.Response) -> None:
-    with pytest.raises(InvalidOutputError):
+    with pytest.raises(InvalidOutputError) as caught:
         generate(lambda request: response)
+    assert caught.value.usage == TokenUsage(input_tokens=30, output_tokens=12)
 
 
 @pytest.mark.parametrize(
-    "response",
-    [httpx2.Response(400, json={}), completion(None, "content_filter")],
+    ("response", "message"),
+    [
+        (httpx2.Response(400, json={}), "rejected the request"),
+        (httpx2.Response(400, text="API_KEY_INVALID"), "API key"),
+        (httpx2.Response(403, json={}), "API key"),
+        (completion(None, "content_filter"), "refused"),
+    ],
 )
-def test_generate_failure(response: httpx2.Response) -> None:
-    with pytest.raises(ProviderError):
+def test_permanent_failure(response: httpx2.Response, message: str) -> None:
+    with pytest.raises(ProviderError, match=message) as caught:
         generate(lambda request: response)
+    assert not isinstance(caught.value, TransientError)
+
+
+@pytest.mark.parametrize(
+    ("response", "retry_after"),
+    [
+        (httpx2.Response(503, json={}), None),
+        (httpx2.Response(429, json={}), None),
+        (httpx2.Response(429, headers={"retry-after": "7"}), 7),
+        (
+            httpx2.Response(
+                429, json=[{"error": {"details": [{"retryDelay": "34.5s"}]}}]
+            ),
+            34.5,
+        ),
+    ],
+)
+def test_temporary_failure_is_one_request(
+    response: httpx2.Response, retry_after: float | None
+) -> None:
+    requests = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return response
+
+    with pytest.raises(TransientError) as caught:
+        generate(handler)
+    assert caught.value.retry_after == retry_after
+    assert len(requests) == 1
+
+
+def test_connection_failure_is_temporary() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("down")
+
+    with pytest.raises(TransientError):
+        generate(handler)

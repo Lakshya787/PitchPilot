@@ -50,4 +50,8 @@ def get_page_image(deck_id: str, number: int) -> Path | None:
     deck = get_presentation(deck_id)
     if deck is None or not 1 <= number <= deck.page_count:
         return None
+    return page_image_path(deck_id, number)
+
+
+def page_image_path(deck_id: str, number: int) -> Path:
     return get_settings().data_dir / deck_id / f"{number}.png"

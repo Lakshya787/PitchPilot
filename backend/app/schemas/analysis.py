@@ -52,10 +52,43 @@ class SlideAnalysis(BaseModel):
     claims: list[Claim]
 
 
+class TokenUsage(BaseModel):
+    """Tokens reported by the provider, including failed attempts."""
+
+    input_tokens: int = 0
+    # Includes thinking tokens
+    output_tokens: int = 0
+
+    def __add__(self, other: "TokenUsage") -> "TokenUsage":
+        return TokenUsage(
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+        )
+
+
+class SlideRecord(BaseModel):
+    """The stored outcome of one slide: an analysis, or an error."""
+
+    slide: int
+    analysis: SlideAnalysis | None = None
+    # Shown to the user
+    error: str | None = None
+    usage: TokenUsage = TokenUsage()
+
+
+class SlideStatus(SlideRecord):
+    state: Literal["pending", "analyzing", "done", "failed"]
+
+
 class DeckAnalysis(BaseModel):
+    """Progress and results so far."""
+
     id: str
-    slides: list[SlideAnalysis]
-    # Counted before each call, including retries
-    input_tokens: int
-    # Slides whose text layer was cut to fit the budget. The image never is.
-    trimmed_slides: list[int]
+    model: str
+    prompt_version: str
+    running: bool
+    total: int
+    done: int
+    failed: int
+    usage: TokenUsage
+    slides: list[SlideStatus]

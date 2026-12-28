@@ -1,18 +1,29 @@
 """Gemini, through its OpenAI-compatible API."""
 
 import base64
+import json
+import re
 
 import httpx2
 from openai import (
+    APIConnectionError,
+    APIStatusError,
     AsyncOpenAI,
     ContentFilterFinishReasonError,
     LengthFinishReasonError,
-    OpenAIError,
 )
 from pydantic import ValidationError
 
 from app.config import get_settings
-from app.models.provider import InvalidOutputError, Prompt, ProviderError, T
+from app.models.provider import (
+    Answer,
+    InvalidOutputError,
+    Prompt,
+    ProviderError,
+    T,
+    TransientError,
+)
+from app.schemas.analysis import TokenUsage
 
 API_URL = "https://generativelanguage.googleapis.com/v1beta"
 TIMEOUT_SECONDS = 120
@@ -30,6 +41,8 @@ class GeminiProvider:
             base_url=f"{API_URL}/openai/",
             timeout=TIMEOUT_SECONDS,
             http_client=self._http,
+            # Retries are done by the caller, where they count as requests
+            max_retries=0,
         )
 
     async def aclose(self) -> None:
@@ -53,14 +66,14 @@ class GeminiProvider:
         except (httpx2.HTTPError, KeyError, ValueError) as error:
             raise ProviderError("Gemini could not count tokens.") from error
 
-    async def generate(self, prompt: Prompt, schema: type[T]) -> T:
+    async def generate(self, prompt: Prompt, schema: type[T]) -> Answer[T]:
         content: list[dict] = [{"type": "text", "text": prompt.text}]
         if prompt.image is not None:
             data = base64.b64encode(prompt.image).decode()
             url = f"data:image/png;base64,{data}"
             content.append({"type": "image_url", "image_url": {"url": url}})
         try:
-            completion = await self._openai.chat.completions.parse(
+            response = await self._openai.chat.completions.with_raw_response.parse(
                 model=self._model,
                 messages=[
                     {"role": "system", "content": prompt.instructions},
@@ -69,16 +82,56 @@ class GeminiProvider:
                 response_format=schema,
                 reasoning_effort="low",
             )
+        except (APIConnectionError, APIStatusError) as error:
+            raise _provider_error(error) from error
+
+        # Read before parsing, because invalid answers use tokens too
+        usage = _usage(response.content)
+        try:
+            completion = response.parse()
         except (ValidationError, LengthFinishReasonError) as error:
-            raise InvalidOutputError(str(error)) from error
+            raise InvalidOutputError(str(error), usage) from error
         except ContentFilterFinishReasonError as error:
             raise ProviderError("Gemini refused to answer.") from error
-        except OpenAIError as error:
-            raise ProviderError("Gemini could not answer.") from error
         parsed = completion.choices[0].message.parsed if completion.choices else None
         if parsed is None:
-            raise InvalidOutputError("The answer was empty.")
-        return parsed
+            raise InvalidOutputError("The answer was empty.", usage)
+        return Answer(parsed, usage)
+
+
+def _provider_error(error: APIConnectionError | APIStatusError) -> ProviderError:
+    if isinstance(error, APIConnectionError):
+        return TransientError("Gemini could not be reached.")
+    if error.status_code == 429:
+        return TransientError(
+            "Gemini's rate limit or quota was reached.", _retry_after(error.response)
+        )
+    if error.status_code >= 500:
+        return TransientError("Gemini is overloaded or unavailable.")
+    if error.status_code in (401, 403) or "API_KEY_INVALID" in error.response.text:
+        return ProviderError("Gemini rejected the API key.")
+    return ProviderError(f"Gemini rejected the request ({error.status_code}).")
+
+
+def _retry_after(response: httpx2.Response) -> float | None:
+    # Gemini puts the wait in the body, such as "retryDelay": "34.5s"
+    match = re.search(r'"retryDelay":\s*"([\d.]+)s"', response.text)
+    value = match[1] if match else response.headers.get("retry-after", "")
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def _usage(body: bytes) -> TokenUsage:
+    try:
+        usage = json.loads(body)["usage"]
+        input_tokens = usage["prompt_tokens"]
+        # completion_tokens can leave out thinking tokens, the total doesn't
+        output_tokens = usage["total_tokens"] - input_tokens
+        return TokenUsage(input_tokens=input_tokens, output_tokens=output_tokens)
+    except (KeyError, TypeError, ValueError):
+        return TokenUsage()
 
 
 def create_gemini() -> GeminiProvider:
