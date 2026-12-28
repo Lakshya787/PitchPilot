@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import { useEffect, useState } from "react";
+import { ConsistencyIssues } from "@/components/consistency-issues";
 import { SlideResult } from "@/components/slide-result";
 import {
   ApiError,
@@ -97,8 +98,13 @@ export function DeckAnalysis({ deck }: { deck: Presentation }) {
           </p>
         )}
       </section>
+      {analysis && <ConsistencyIssues analysis={analysis} />}
       {deck.pages.map((page, index) => (
-        <section key={page.number} className="grid gap-4 md:grid-cols-2">
+        <section
+          key={page.number}
+          id={`slide-${page.number}`}
+          className="grid scroll-mt-4 gap-4 md:grid-cols-2"
+        >
           <Image
             src={pageImageUrl(deck.id, page.number)}
             alt={`Slide ${page.number}`}

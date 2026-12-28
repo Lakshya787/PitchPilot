@@ -2,6 +2,7 @@
 
 import time
 from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -90,6 +91,19 @@ def test_analyzes_the_deck_in_parallel(
     assert status["slides"][0]["usage"] == USAGE.model_dump()
     assert status["usage"] == {"input_tokens": 500, "output_tokens": 50}
     assert provider.most_active == 2
+
+
+def test_issues_between_finished_slides(
+    client: TestClient, provider: FakeProvider, url: str
+) -> None:
+    different = fake_analysis(4)
+    different.claims[0].value.number = Decimal(15000)
+    provider.outcomes[4] = [different]
+    provider.outcomes[5] = [ProviderError("rejected")]
+    assert client.get(url).json()["issues"] == []
+    [issue] = run(client, url)["issues"]
+    assert issue["slides"] == [1, 2, 3, 4]
+    assert "15,000 on slide 4" in issue["message"]
 
 
 def test_second_start_joins_the_running_one(
