@@ -1,5 +1,6 @@
 beautifulsoup4==4.15.0
 fastapi==0.162.5
+httpx2==2.14.0
 openai==3.76.1
 pydantic==2.14.4
 pydantic-settings==2.15.0

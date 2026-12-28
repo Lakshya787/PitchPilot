@@ -10,7 +10,8 @@ from pydantic import BaseModel, Field, model_validator
 class NumberValue(BaseModel):
     """A number with its scale written out: "$1.2M" is 1200000, "40%" is 40."""
 
-    kind: Literal["number"] = "number"
+    # Gemini ignores "const", which is all Pydantic emits, so repeat it as an enum
+    kind: Literal["number"] = Field("number", json_schema_extra={"enum": ["number"]})
     number: Decimal
 
 
@@ -20,7 +21,7 @@ class DateValue(BaseModel):
     "Q3 2025" is 2025-07-01 to 2025-09-30. A single day has start == end.
     """
 
-    kind: Literal["date"] = "date"
+    kind: Literal["date"] = Field("date", json_schema_extra={"enum": ["date"]})
     start: date
     end: date
 
@@ -35,6 +36,9 @@ class Claim(BaseModel):
     metric: str = Field(min_length=1)
     value: Annotated[NumberValue | DateValue, Field(discriminator="kind")]
     unit: str | None = None
+    # When the value applies, such as "2025". Keeps yearly figures from looking
+    # like contradictions.
+    period: str | None = None
     slide: int = Field(ge=1)
     # Exact wording on the slide, since value is normalized
     quote: str = Field(min_length=1)
@@ -46,3 +50,12 @@ class SlideAnalysis(BaseModel):
     key_points: list[str]
     chart_descriptions: list[str]
     claims: list[Claim]
+
+
+class DeckAnalysis(BaseModel):
+    id: str
+    slides: list[SlideAnalysis]
+    # Counted before each call, including retries
+    input_tokens: int
+    # Slides whose text layer was cut to fit the budget. The image never is.
+    trimmed_slides: list[int]
