@@ -67,3 +67,65 @@ export async function getPresentation(
 export function pageImageUrl(id: string, page: number): string {
   return `${API_URL}/presentations/${id}/pages/${page}/image`;
 }
+
+export type Claim = {
+  metric: string;
+  // Decimals are sent as strings to keep their precision
+  value:
+    | { kind: "number"; number: string }
+    | { kind: "date"; start: string; end: string };
+  unit: string | null;
+  period: string | null;
+  slide: number;
+  quote: string;
+};
+
+export type SlideAnalysis = {
+  slide: number;
+  title: string;
+  key_points: string[];
+  chart_descriptions: string[];
+  claims: Claim[];
+};
+
+export type TokenUsage = { input_tokens: number; output_tokens: number };
+
+export type SlideStatus = {
+  slide: number;
+  state: "pending" | "analyzing" | "done" | "failed";
+  analysis: SlideAnalysis | null;
+  error: string | null;
+  usage: TokenUsage;
+};
+
+export type DeckAnalysis = {
+  id: string;
+  model: string;
+  prompt_version: string;
+  running: boolean;
+  total: number;
+  done: number;
+  failed: number;
+  usage: TokenUsage;
+  slides: SlideStatus[];
+};
+
+export async function getAnalysis(
+  id: string,
+  signal?: AbortSignal,
+): Promise<DeckAnalysis> {
+  const res = await fetch(`${API_URL}/presentations/${id}/analysis`, {
+    signal,
+  });
+  if (!res.ok) throw await toApiError(res);
+  return res.json();
+}
+
+/** Analyzes missing and failed slides, or joins the run already going. */
+export async function startAnalysis(id: string): Promise<DeckAnalysis> {
+  const res = await fetch(`${API_URL}/presentations/${id}/analysis`, {
+    method: "POST",
+  });
+  if (!res.ok) throw await toApiError(res);
+  return res.json();
+}

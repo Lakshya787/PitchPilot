@@ -1,7 +1,7 @@
-import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getPresentation, pageImageUrl, type Presentation } from "@/lib/api";
+import { DeckAnalysis } from "@/components/deck-analysis";
+import { getPresentation, type Presentation } from "@/lib/api";
 
 export default async function PresentationPage({
   params,
@@ -34,24 +34,7 @@ export default async function PresentationPage({
           </p>
         )}
       </header>
-      {deck?.pages.map((page) => (
-        <section key={page.number} className="grid gap-4 md:grid-cols-2">
-          <Image
-            src={pageImageUrl(deck.id, page.number)}
-            alt={`Slide ${page.number}`}
-            width={page.width}
-            height={page.height}
-            unoptimized
-            className="h-auto w-full border border-zinc-200 dark:border-zinc-800"
-          />
-          <div className="flex min-w-0 flex-col gap-2">
-            <h2 className="font-medium">Slide {page.number}</h2>
-            <p className="whitespace-pre-wrap break-words text-sm text-zinc-600 dark:text-zinc-400">
-              {page.text || "No text found on this slide."}
-            </p>
-          </div>
-        </section>
-      ))}
+      {deck && <DeckAnalysis key={deck.id} deck={deck} />}
     </main>
   );
 }
