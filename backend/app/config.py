@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -15,7 +15,11 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = None
     groq_api_key: SecretStr | None = None
     gemini_model: str = "gemini-3.5-flash-lite"
-    # Input tokens. A slide image alone is roughly 1,500.
+    # Limits for slide analysis, shared by all decks. Retries count as requests.
+    analysis_concurrency: int = Field(4, ge=1)
+    analysis_requests_per_minute: int = Field(10, ge=1)
+    analysis_timeout_seconds: float = Field(60, gt=0)
+    # Not enforced yet. Input tokens. A slide image alone is roughly 1,500.
     slide_token_budget: int = 4_000
     deck_token_budget: int = 80_000
     # Uploaded decks: page images and text

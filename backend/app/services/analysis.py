@@ -1,18 +1,29 @@
-"""Slide analysis with a vision model, inside a token budget.
+"""Analysis of one slide: the prompt, the retries and the token usage."""
 
-Budgets cover input tokens. They are counted before the first slide is analyzed,
-so a deck that doesn't fit is rejected without generating anything.
-"""
+import asyncio
+import hashlib
+import json
+import logging
+import random
+from collections.abc import Awaitable, Callable
+from functools import lru_cache
 
-from dataclasses import dataclass
+from app.models.provider import (
+    InvalidOutputError,
+    Prompt,
+    Provider,
+    ProviderError,
+    TransientError,
+)
+from app.schemas.analysis import SlideAnalysis, SlideRecord, TokenUsage
+from app.services.rate_limit import RateLimiter
 
-from app.config import get_settings
-from app.models.provider import InvalidOutputError, Prompt, Provider
-from app.schemas.analysis import DeckAnalysis, SlideAnalysis
-from app.services import presentations
+logger = logging.getLogger(__name__)
 
-MAX_ATTEMPTS = 3
-MAX_TRIMS = 3
+MAX_ATTEMPTS = 4
+FIRST_BACKOFF_SECONDS = 2
+# If the provider asks for a longer wait than this, give up instead
+MAX_WAIT_SECONDS = 60
 
 INSTRUCTIONS = """\
 You analyze one slide of a pitch deck. You get its image and its text layer.
@@ -40,122 +51,73 @@ Report only what the slide shows. Do not calculate, estimate or correct values.
 """
 
 
-class AnalysisError(Exception):
-    """The deck can't be analyzed. The message is shown to the user."""
+def build_prompt(number: int, text: str, image: bytes) -> Prompt:
+    layer = text or "(none, read the image)"
+    return Prompt(INSTRUCTIONS, f"Slide number: {number}\n\nText layer:\n{layer}", image)
 
 
-class TokenBudgetError(AnalysisError):
-    """The slide or deck needs more input tokens than allowed."""
-
-
-@dataclass(frozen=True)
-class PreparedSlide:
-    number: int
-    prompt: Prompt
-    tokens: int
-    trimmed: bool
-
-
-class TokenBudget:
-    """Input tokens spent on one deck, including retries."""
-
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self.spent = 0
-
-    def spend(self, tokens: int) -> None:
-        if self.spent + tokens > self.limit:
-            raise TokenBudgetError(
-                f"This deck needs more than its limit of {self.limit} tokens."
-            )
-        self.spent += tokens
-
-
-async def analyze_deck(deck_id: str, provider: Provider) -> DeckAnalysis | None:
-    """Analyze every slide of a stored deck. Returns None if there is no such deck."""
-    deck = presentations.get_presentation(deck_id)
-    if deck is None:
-        return None
-    settings = get_settings()
-
-    slides = []
-    for page in deck.pages:
-        path = presentations.get_page_image(deck_id, page.number)
-        assert path is not None  # The page comes from the stored deck
-        slides.append(
-            await prepare_slide(
-                provider,
-                page.number,
-                page.text,
-                path.read_bytes(),
-                settings.slide_token_budget,
-            )
-        )
-    needed = sum(slide.tokens for slide in slides)
-    if needed > settings.deck_token_budget:
-        raise TokenBudgetError(
-            f"This deck needs {needed} tokens. "
-            f"The limit is {settings.deck_token_budget}."
-        )
-
-    budget = TokenBudget(settings.deck_token_budget)
-    analyses = [await analyze_slide(provider, slide, budget) for slide in slides]
-    return DeckAnalysis(
-        id=deck_id,
-        slides=analyses,
-        input_tokens=budget.spent,
-        trimmed_slides=[slide.number for slide in slides if slide.trimmed],
-    )
-
-
-async def prepare_slide(
-    provider: Provider, number: int, text: str, image: bytes, limit: int
-) -> PreparedSlide:
-    """Count a slide's tokens, trimming its text layer if it is over the limit.
-
-    The image is never trimmed, so the model still sees the whole slide.
-    """
-    prompt = _prompt(number, text, image)
-    tokens = await provider.count_tokens(prompt)
-    if tokens <= limit:
-        return PreparedSlide(number, prompt, tokens, trimmed=False)
-
-    without_text = _prompt(number, "", image)
-    base = await provider.count_tokens(without_text)
-    if base > limit:
-        raise TokenBudgetError(
-            f"Slide {number} needs {base} tokens. The limit is {limit}."
-        )
-    for _ in range(MAX_TRIMS):
-        if tokens <= base:
-            break
-        # Tokens aren't spread evenly over the text, so aim a little low
-        text = text[: int(len(text) * (limit - base) / (tokens - base) * 0.9)]
-        if not text:
-            break
-        prompt = _prompt(number, text, image)
-        tokens = await provider.count_tokens(prompt)
-        if tokens <= limit:
-            return PreparedSlide(number, prompt, tokens, trimmed=True)
-    return PreparedSlide(number, without_text, base, trimmed=True)
+@lru_cache
+def prompt_version() -> str:
+    """Changes whenever the prompt or the schema does, which outdates old results."""
+    prompt = build_prompt(1, "", b"")
+    schema = json.dumps(SlideAnalysis.model_json_schema(), sort_keys=True)
+    content = "\0".join([prompt.instructions, prompt.text, schema])
+    return hashlib.sha256(content.encode()).hexdigest()[:12]
 
 
 async def analyze_slide(
-    provider: Provider, slide: PreparedSlide, budget: TokenBudget
-) -> SlideAnalysis:
-    """Ask for an analysis, retrying while the answer is invalid."""
-    for _ in range(MAX_ATTEMPTS):
-        budget.spend(slide.tokens)
+    provider: Provider,
+    limiter: RateLimiter,
+    number: int,
+    text: str,
+    image: bytes,
+    timeout: float,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> SlideRecord:
+    """Analyze a slide. Failures are returned as a record, not raised."""
+    prompt = build_prompt(number, text, image)
+    usage = TokenUsage()
+    error = ""
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        await limiter.acquire()
+        wait = 0.0
         try:
-            analysis = await provider.generate(slide.prompt, SlideAnalysis)
-        except InvalidOutputError:
-            continue
-        numbers = {analysis.slide, *(claim.slide for claim in analysis.claims)}
-        if numbers == {slide.number}:
-            return analysis
-    raise AnalysisError(f"Slide {slide.number} could not be analyzed.")
+            answer = await asyncio.wait_for(
+                provider.generate(prompt, SlideAnalysis), timeout
+            )
+            usage += answer.usage
+            _check_slide_numbers(answer.value, number)
+            return SlideRecord(slide=number, analysis=answer.value, usage=usage)
+        except InvalidOutputError as failure:
+            usage += failure.usage
+            error = "The model's answer was invalid."
+        except asyncio.TimeoutError:
+            error = "The model took too long to answer."
+            wait = _backoff(attempt)
+        except TransientError as failure:
+            error = str(failure)
+            wait = _backoff(attempt)
+            if failure.retry_after is not None:
+                if failure.retry_after > MAX_WAIT_SECONDS:
+                    break
+                # The limit applies to every slide, so hold the others back too
+                limiter.pause(failure.retry_after)
+                wait = failure.retry_after
+        except ProviderError as failure:
+            error = str(failure)
+            break
+        logger.warning("Slide %s, attempt %s: %s", number, attempt, error)
+        if wait and attempt < MAX_ATTEMPTS:
+            await sleep(wait)
+    return SlideRecord(slide=number, error=error, usage=usage)
 
 
-def _prompt(number: int, text: str, image: bytes) -> Prompt:
-    layer = text or "(none, read the image)"
-    return Prompt(INSTRUCTIONS, f"Slide number: {number}\n\nText layer:\n{layer}", image)
+def _backoff(attempt: int) -> float:
+    # Random, so slides that failed together don't retry together
+    return FIRST_BACKOFF_SECONDS * 2 ** (attempt - 1) * random.uniform(0.5, 1)
+
+
+def _check_slide_numbers(analysis: SlideAnalysis, number: int) -> None:
+    if {analysis.slide, *(claim.slide for claim in analysis.claims)} != {number}:
+        # The usage is already counted
+        raise InvalidOutputError("The answer is about another slide.")

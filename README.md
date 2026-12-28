@@ -28,8 +28,9 @@ PitchPilot is a multimodal AI presentation coach. It reads your slides (text, ch
 | Area | Feature | State |
 | --- | --- | --- |
 | Slides | PDF upload, page rendering with PyMuPDF | ✅ Done |
-| Slides | Per-slide vision analysis into Pydantic schemas | 🟡 In progress |
-| Slides | Parallel analysis with rate limiting, cache by file hash | ⬜ Planned |
+| Slides | Per-slide vision analysis into Pydantic schemas | ✅ Done |
+| Slides | Parallel analysis with rate limiting, saved per slide, with retry of failed slides | ✅ Done |
+| Slides | Analysis progress and results on the presentation page | ✅ Done |
 | Slides | Token budget per slide and per deck, counted before each call | 🟡 In progress |
 | Consistency | Claim extraction and cross-slide comparison | ⬜ Planned |
 | Consistency | Math checks (growth %, TAM → SAM → SOM, timelines) | ⬜ Planned |
@@ -63,7 +64,7 @@ flowchart LR
     E --> F[Scoring + final report]
 ```
 
-1. **Slide understanding.** Each page becomes an image plus its text. Its tokens are counted first, so large slides are trimmed and small ones batched. A vision model returns a validated `SlideAnalysis`: title, key points, chart descriptions and a list of `Claim`s.
+1. **Slide understanding.** Each page becomes an image plus its text. A vision model returns a validated `SlideAnalysis`: title, key points, chart descriptions and a list of `Claim`s. Slides are analyzed in parallel, and each result is saved as it finishes, keyed by file hash, slide, model and prompt version. Planned: counting tokens first, to trim large slides and batch small ones.
 2. **Consistency checking.** Claims about the same metric are grouped and compared. Conflicting values, math that doesn't add up and contradicting dates become issues, each linked to its slides. A Hugging Face NER pipeline plus a regex finds every number, amount and date independently, and any the LLM missed are flagged.
 3. **The interview.** The agent picks questions from weak spots in the deck and in your previous answers. Every question cites the slide it comes from. If you give a company URL, the agent can also compare the deck against your website.
 4. **The report.** Each answer is scored on clarity, evidence, consistency with the slides and composure. A zero-shot classifier labels answers as confident, hedging or evasive, and evasive answers get harder follow-ups. The report lists weak slides, rewrite suggestions and the questions you struggled with.
@@ -182,11 +183,22 @@ GEMINI_API_KEY=your_key_here
 GROQ_API_KEY=your_key_here
 ```
 
+Optional settings for slide analysis, with their defaults:
+
+```env
+GEMINI_MODEL=gemini-3.5-flash-lite
+ANALYSIS_CONCURRENCY=4
+ANALYSIS_REQUESTS_PER_MINUTE=10     # set to your Gemini quota; retries count
+ANALYSIS_TIMEOUT_SECONDS=60
+```
+
 Run it:
 
 ```bash
 uvicorn app.main:app --reload
 ```
+
+Use a single worker: analysis runs are tracked inside the process. Results are saved in `backend/data/`, so after a restart only unfinished slides are analyzed again.
 
 The API runs at `http://localhost:8000`, with interactive docs at `http://localhost:8000/docs`.
 

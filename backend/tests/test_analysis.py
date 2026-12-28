@@ -1,130 +1,94 @@
+"""One slide: retries, waits, timeouts and token usage."""
+
 import asyncio
-from pathlib import Path
 
 import pytest
 
-from app.config import get_settings
-from app.models.provider import InvalidOutputError, Prompt
-from app.processing.pdf import process_pdf
-from app.schemas.analysis import SlideAnalysis
-from app.services.analysis import (
-    MAX_ATTEMPTS,
-    AnalysisError,
-    TokenBudgetError,
-    analyze_deck,
-    prepare_slide,
-)
-from tests.test_presentations import make_pdf
-
-IMAGE_TOKENS = 1000
+from app.models.provider import InvalidOutputError, ProviderError, TransientError
+from app.schemas.analysis import SlideAnalysis, SlideRecord
+from app.services import analysis as service
+from app.services.analysis import MAX_ATTEMPTS, analyze_slide, prompt_version
+from app.services.rate_limit import RateLimiter
+from tests.fakes import USAGE, FakeProvider, analysis
 
 
-def analysis(slide: int, claim_slide: int | None = None) -> SlideAnalysis:
-    claim = {
-        "metric": "users",
-        "value": {"kind": "number", "number": 12000},
-        "slide": claim_slide or slide,
-        "quote": "12,000 users",
-    }
-    return SlideAnalysis(
-        slide=slide, title="T", key_points=[], chart_descriptions=[], claims=[claim]
-    )
+def analyze(outcomes: list, delay: float = 0) -> tuple[SlideRecord, int, list[float]]:
+    waits = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    async def main():
+        provider = FakeProvider()
+        provider.outcomes[1] = outcomes
+        provider.delay = delay
+        limiter = RateLimiter(100)
+        limiter.pause = lambda seconds: None
+        record = await analyze_slide(provider, limiter, 1, "text", b"", 0.05, sleep)
+        return record, len(provider.calls), waits
+
+    return asyncio.run(main())
 
 
-class FakeProvider:
-    """One token per character of prompt text, plus a fixed cost per image."""
-
-    def __init__(self, answers: list[SlideAnalysis | Exception] = ()) -> None:
-        self.answers = list(answers)
-        self.prompts: list[Prompt] = []
-
-    async def count_tokens(self, prompt: Prompt) -> int:
-        return len(prompt.text) + IMAGE_TOKENS
-
-    async def generate(self, prompt: Prompt, schema: type[SlideAnalysis]):
-        self.prompts.append(prompt)
-        answer = self.answers.pop(0)
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
-
-
-@pytest.fixture
-def deck_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    get_settings.cache_clear()
-    yield process_pdf(make_pdf(2), tmp_path)[0].id
-    get_settings.cache_clear()
-
-
-def set_deck_budget(monkeypatch: pytest.MonkeyPatch, tokens: int) -> None:
-    monkeypatch.setenv("DECK_TOKEN_BUDGET", str(tokens))
-    get_settings.cache_clear()
-
-
-def test_analyzes_every_slide(deck_id: str) -> None:
-    provider = FakeProvider([analysis(1), analysis(2)])
-    result = asyncio.run(analyze_deck(deck_id, provider))
-    assert result.slides == [analysis(1), analysis(2)]
-    assert result.trimmed_slides == []
-    assert "Slide 2" in provider.prompts[1].text
-    assert provider.prompts[0].image.startswith(b"\x89PNG")
-    assert result.input_tokens == sum(
-        len(prompt.text) + IMAGE_TOKENS for prompt in provider.prompts
-    )
-
-
-def test_unknown_deck(deck_id: str) -> None:
-    assert asyncio.run(analyze_deck("0" * 64, FakeProvider())) is None
+def test_success() -> None:
+    record, calls, waits = analyze([])
+    assert record == SlideRecord(slide=1, analysis=analysis(1), usage=USAGE)
+    assert (calls, waits) == (1, [])
 
 
 @pytest.mark.parametrize(
-    "bad", [InvalidOutputError("bad"), analysis(2), analysis(1, claim_slide=2)]
+    "bad", [InvalidOutputError("bad", USAGE), analysis(2), analysis(1, claim_slide=2)]
 )
-def test_invalid_answer_is_retried_and_counted(deck_id: str, bad) -> None:
-    provider = FakeProvider([bad, analysis(1), analysis(2)])
-    result = asyncio.run(analyze_deck(deck_id, provider))
-    assert [slide.slide for slide in result.slides] == [1, 2]
-    assert len(provider.prompts) == 3
-    assert result.input_tokens > 3 * IMAGE_TOKENS
+def test_invalid_answer_is_retried_and_counted(bad) -> None:
+    record, calls, waits = analyze([bad])
+    assert record.analysis == analysis(1)
+    assert record.usage == USAGE + USAGE
+    assert (calls, waits) == (2, [])
 
 
-def test_gives_up_after_max_attempts(deck_id: str) -> None:
-    provider = FakeProvider([InvalidOutputError("bad")] * MAX_ATTEMPTS)
-    with pytest.raises(AnalysisError, match="Slide 1"):
-        asyncio.run(analyze_deck(deck_id, provider))
-    assert len(provider.prompts) == MAX_ATTEMPTS
+def test_temporary_errors_back_off_longer_each_time() -> None:
+    record, calls, waits = analyze([TransientError("busy")] * MAX_ATTEMPTS)
+    assert record.analysis is None
+    assert record.error == "busy"
+    assert calls == MAX_ATTEMPTS
+    assert len(waits) == MAX_ATTEMPTS - 1
+    for wait, longest in zip(waits, (2, 4, 8)):
+        assert longest / 2 <= wait <= longest
 
 
-def test_deck_over_budget_generates_nothing(
-    deck_id: str, monkeypatch: pytest.MonkeyPatch
+def test_waits_as_long_as_the_provider_asks() -> None:
+    record, _, waits = analyze([TransientError("limit", retry_after=30)])
+    assert record.analysis == analysis(1)
+    assert waits == [30]
+
+
+def test_gives_up_if_the_provider_asks_for_too_long() -> None:
+    record, calls, waits = analyze([TransientError("limit", retry_after=3600)])
+    assert record.error == "limit"
+    assert (calls, waits) == (1, [])
+
+
+def test_permanent_error_is_not_retried() -> None:
+    record, calls, _ = analyze([ProviderError("rejected")])
+    assert record.error == "rejected"
+    assert calls == 1
+
+
+def test_slow_call_times_out() -> None:
+    record, calls, _ = analyze([], delay=5)
+    assert "too long" in record.error
+    assert calls == MAX_ATTEMPTS
+
+
+def test_prompt_version_follows_prompt_and_schema(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    set_deck_budget(monkeypatch, 2 * IMAGE_TOKENS)
-    provider = FakeProvider()
-    with pytest.raises(TokenBudgetError):
-        asyncio.run(analyze_deck(deck_id, provider))
-    assert provider.prompts == []
-
-
-def test_retries_stay_inside_the_deck_budget(
-    deck_id: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    set_deck_budget(monkeypatch, 2 * IMAGE_TOKENS + 500)
-    provider = FakeProvider([InvalidOutputError("bad"), analysis(1)])
-    with pytest.raises(TokenBudgetError):
-        asyncio.run(analyze_deck(deck_id, provider))
-    assert len(provider.prompts) == 2
-
-
-def test_long_text_is_trimmed_to_the_slide_budget() -> None:
-    text = "start " + "x" * 5000
-    slide = asyncio.run(prepare_slide(FakeProvider(), 1, text, b"png", 1500))
-    assert slide.trimmed
-    assert 1300 < slide.tokens <= 1500
-    assert "start" in slide.prompt.text
-    assert slide.prompt.image == b"png"
-
-
-def test_image_over_the_slide_budget_is_rejected() -> None:
-    with pytest.raises(TokenBudgetError, match="Slide 1"):
-        asyncio.run(prepare_slide(FakeProvider(), 1, "text", b"png", 900))
+    version = prompt_version.__wrapped__
+    first = version()
+    assert version() == first
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "INSTRUCTIONS", "Something else")
+        assert version() != first
+    with monkeypatch.context() as patch:
+        patch.setattr(SlideAnalysis, "model_json_schema", lambda: {})
+        assert version() != first
